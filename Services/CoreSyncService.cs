@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -13,7 +14,9 @@ public sealed class CoreSyncService
     private const int MaximumBackupsPerPocket = 5;
     private const long MaximumBackupBytesPerPocket = 1024L * 1024 * 1024;
     private const int PackageDownloadAttempts = 2;
-    private static readonly TimeSpan PackageDownloadTimeout = TimeSpan.FromSeconds(45);
+    private const int MaximumParallelDownloads = 6;
+    // Applies while no data arrives, so a slow but working connection is not cut off.
+    private static readonly TimeSpan PackageStallTimeout = TimeSpan.FromSeconds(45);
     private const long MaximumPackageDownloadBytes = 128L * 1024 * 1024;
     private const long MaximumPackageExtractedBytes = 512L * 1024 * 1024;
     private const int MaximumPackageEntryCount = 10_000;
@@ -37,7 +40,7 @@ public sealed class CoreSyncService
     public Task<CoreSyncPreview> PrepareAsync(PocketDrive pocket, IReadOnlyList<CoreComparison> cores, CancellationToken cancellationToken = default) =>
         PrepareAsync(pocket, cores, [], cancellationToken);
 
-    public async Task<CoreSyncPreview> PrepareAsync(PocketDrive pocket, IReadOnlyList<CoreComparison> cores, IReadOnlyList<CoreComparison> coresToRemove, CancellationToken cancellationToken = default)
+    public async Task<CoreSyncPreview> PrepareAsync(PocketDrive pocket, IReadOnlyList<CoreComparison> cores, IReadOnlyList<CoreComparison> coresToRemove, CancellationToken cancellationToken = default, IProgress<CoreSyncPrepareProgress>? progress = null)
     {
         diagnostics.Info("CoreSyncPrepareStarted", new Dictionary<string, string?>
         {
@@ -47,66 +50,71 @@ public sealed class CoreSyncService
         });
         string stagingPath = Path.Combine(workingRoot, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stagingPath);
-        var blockers = new List<string>();
-        var sources = new Dictionary<string, StagedSource>(StringComparer.OrdinalIgnoreCase);
-        var overrides = new List<CoreSyncOverride>();
+        try
+        {
+            return await BuildPreviewAsync(pocket, cores, coresToRemove, stagingPath, progress, cancellationToken);
+        }
+        catch
+        {
+            try { Directory.Delete(stagingPath, true); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+
+    private async Task<CoreSyncPreview> BuildPreviewAsync(PocketDrive pocket, IReadOnlyList<CoreComparison> cores, IReadOnlyList<CoreComparison> coresToRemove, string stagingPath, IProgress<CoreSyncPrepareProgress>? progress, CancellationToken cancellationToken)
+    {
+        var skipped = new List<CoreSyncSkip>();
+        var upToDate = new List<CoreComparison>();
+        var pending = new List<CoreComparison>();
 
         // Cores absent from the inventory may have been installed by the owner.
         // They have no trusted package URL, so leave them entirely untouched.
-        IReadOnlyList<CoreComparison> managedCores = cores.Where(core => core.IsAvailable).ToArray();
-        foreach (CoreComparison core in managedCores)
+        foreach (CoreComparison core in cores.Where(core => core.IsAvailable))
         {
-            if (!IsSafeCoreIdentifier(core.Identifier))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsSafeCoreIdentifier(core.Identifier)) skipped.Add(new CoreSyncSkip(core.Identifier, core.FriendlyName, "It has an unsafe core identifier."));
+            else if (IsUpToDate(pocket, core)) upToDate.Add(core);
+            else if (core.DownloadProblem is { } problem) skipped.Add(new CoreSyncSkip(core.Identifier, core.FriendlyName, problem));
+            else pending.Add(core);
+        }
+
+        string?[] failures = await StagePackagesAsync(pending, stagingPath, progress, cancellationToken);
+
+        // Merge in selection order so shared-file choices do not depend on download timing.
+        var sources = new Dictionary<string, StagedSource>(StringComparer.OrdinalIgnoreCase);
+        var overrides = new List<CoreSyncOverride>();
+        var staged = new List<CoreComparison>();
+        for (int index = 0; index < pending.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CoreComparison core = pending[index];
+            if (failures[index] is { } reason)
             {
-                blockers.Add($"{core.FriendlyName} has an unsafe core identifier.");
-                continue;
-            }
-            if (core.RequiresLicense)
-            {
-                blockers.Add($"{core.FriendlyName} requires a license file and cannot be synced automatically.");
-                continue;
-            }
-            if (!Uri.TryCreate(core.DownloadUrl, UriKind.Absolute, out Uri? url) || url.Scheme != Uri.UriSchemeHttps)
-            {
-                blockers.Add($"{core.FriendlyName} has no supported HTTPS package download.");
+                skipped.Add(new CoreSyncSkip(core.Identifier, core.FriendlyName, reason));
                 continue;
             }
 
-            string packageDirectory = Path.Combine(stagingPath, SanitizeDirectoryName(core.Identifier));
-            string archivePath = Path.Combine(packageDirectory, "package.zip");
-            string extractPath = Path.Combine(packageDirectory, "contents");
-            Directory.CreateDirectory(packageDirectory);
-
-            try
+            string extractPath = GetExtractPath(stagingPath, index);
+            foreach (string file in Directory.EnumerateFiles(extractPath, "*", SearchOption.AllDirectories))
             {
-                await DownloadPackageAsync(url, archivePath, cancellationToken);
-                ExtractArchive(archivePath, extractPath);
-                ValidateCorePackage(extractPath, core);
-                diagnostics.Info("CorePackageStaged", new Dictionary<string, string?> { ["CoreId"] = core.Identifier });
-
-                foreach (string file in Directory.EnumerateFiles(extractPath, "*", SearchOption.AllDirectories))
+                string relativePath = Path.GetRelativePath(extractPath, file);
+                if (!IsAllowedPackageFile(relativePath, core.Identifier)) continue;
+                if (sources.TryGetValue(relativePath, out StagedSource? existing))
                 {
-                    string relativePath = Path.GetRelativePath(extractPath, file);
-                    if (!IsAllowedPackageFile(relativePath, core.Identifier)) continue;
-                    if (sources.TryGetValue(relativePath, out StagedSource? existing))
-                    {
-                        if (!FilesMatch(existing.SourcePath, file))
-                            overrides.Add(new CoreSyncOverride(relativePath, existing.CoreName, core.FriendlyName));
-                        continue;
-                    }
-                    sources.Add(relativePath, new StagedSource(file, core.FriendlyName));
+                    if (!FilesMatch(existing.SourcePath, file))
+                        overrides.Add(new CoreSyncOverride(relativePath, existing.CoreName, core.FriendlyName));
+                    continue;
                 }
+                sources.Add(relativePath, new StagedSource(file, core.FriendlyName));
             }
-            catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException or TimeoutException)
-            {
-                diagnostics.Error("CorePackageStageFailed", exception, new Dictionary<string, string?> { ["CoreId"] = core.Identifier });
-                blockers.Add($"{core.FriendlyName} could not be staged: {exception.Message}");
-            }
+            staged.Add(core);
         }
 
         var changes = new List<CoreSyncFileChange>();
         foreach ((string relativePath, StagedSource source) in sources.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string destination = Path.Combine(pocket.RootPath, relativePath);
             bool replacesExisting = File.Exists(destination);
             if (replacesExisting && FilesMatch(source.SourcePath, destination)) continue;
@@ -119,16 +127,70 @@ public sealed class CoreSyncService
             .Where(removal => removal is not null)
             .Cast<CoreSyncRemoval>()
             .ToArray();
-        CoreSyncPreview preview = new(pocket.RootPath, stagingPath, CreateTargetSnapshot(pocket, changes.Sum(change => change.SizeBytes)), managedCores, changes, removals, overrides, blockers);
+        cancellationToken.ThrowIfCancellationRequested();
+        CoreSyncPreview preview = new(pocket.RootPath, stagingPath, CreateTargetSnapshot(pocket, changes.Sum(change => change.SizeBytes)), staged, changes, removals, overrides, upToDate, skipped);
         diagnostics.Info("CoreSyncPrepared", new Dictionary<string, string?>
         {
             ["ChangeCount"] = changes.Count.ToString(),
             ["RemovalCount"] = removals.Count.ToString(),
-            ["BlockerCount"] = blockers.Count.ToString(),
+            ["UpToDateCount"] = upToDate.Count.ToString(),
+            ["SkippedCount"] = skipped.Count.ToString(),
             ["OverrideCount"] = overrides.Count.ToString()
         });
         return preview;
     }
+
+    /// <summary>Downloads and checks packages, returning a failure reason for each one that could not be staged.</summary>
+    private async Task<string?[]> StagePackagesAsync(IReadOnlyList<CoreComparison> cores, string stagingPath, IProgress<CoreSyncPrepareProgress>? progress, CancellationToken cancellationToken)
+    {
+        var failures = new string?[cores.Count];
+        if (cores.Count == 0) return failures;
+        var progressLock = new object();
+        int completed = 0;
+        progress?.Report(new CoreSyncPrepareProgress(0, cores.Count));
+        var options = new ParallelOptions { MaxDegreeOfParallelism = MaximumParallelDownloads, CancellationToken = cancellationToken };
+        await Parallel.ForEachAsync(Enumerable.Range(0, cores.Count), options, async (index, token) =>
+        {
+            CoreComparison core = cores[index];
+            string extractPath = GetExtractPath(stagingPath, index);
+            string archivePath = Path.Combine(Path.GetDirectoryName(extractPath)!, "package.zip");
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(archivePath)!);
+                await DownloadPackageAsync(new Uri(core.DownloadUrl!), archivePath, token);
+                ExtractArchive(archivePath, extractPath);
+                File.Delete(archivePath);
+                ValidateCorePackage(extractPath, core);
+                diagnostics.Info("CorePackageStaged", new Dictionary<string, string?> { ["CoreId"] = core.Identifier });
+            }
+            // One unusable package must not discard the rest of the plan.
+            catch (Exception exception) when (!token.IsCancellationRequested)
+            {
+                diagnostics.Error("CorePackageStageFailed", exception, new Dictionary<string, string?> { ["CoreId"] = core.Identifier });
+                failures[index] = DescribeStageFailure(exception);
+            }
+            lock (progressLock) progress?.Report(new CoreSyncPrepareProgress(++completed, cores.Count));
+        });
+        return failures;
+    }
+
+    private static string GetExtractPath(string stagingPath, int index) => Path.Combine(stagingPath, index.ToString("D4"), "contents");
+
+    private static string DescribeStageFailure(Exception exception) => exception switch
+    {
+        HttpRequestException { StatusCode: { } status } when IsMissing(status) => "Its download link no longer works.",
+        HttpRequestException { StatusCode: { } status } => $"Its download server returned an error ({(int)status}).",
+        HttpRequestException or HttpIOException => "Its download failed. Check your connection.",
+        _ => exception.Message
+    };
+
+    private static bool IsMissing(HttpStatusCode status) => status is HttpStatusCode.NotFound or HttpStatusCode.Gone;
+
+    /// <summary>An exact version match is only trusted while the installed files are intact, so a review can still repair a damaged core.</summary>
+    private static bool IsUpToDate(PocketDrive pocket, CoreComparison core) =>
+        core.IsInstalled &&
+        string.Equals(core.InstalledVersion.Trim(), core.AvailableVersion.Trim(), StringComparison.Ordinal) &&
+        CoreReadinessService.HasIntactPackageFiles(pocket.RootPath, core.Identifier);
 
     private async Task DownloadPackageAsync(Uri url, string archivePath, CancellationToken cancellationToken)
     {
@@ -137,7 +199,7 @@ public sealed class CoreSyncService
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            attemptCancellation.CancelAfter(PackageDownloadTimeout);
+            attemptCancellation.CancelAfter(PackageStallTimeout);
             try
             {
                 using HttpResponseMessage response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, attemptCancellation.Token);
@@ -146,7 +208,7 @@ public sealed class CoreSyncService
                     throw new InvalidDataException($"Package exceeds the {MaximumPackageDownloadBytes / 1024 / 1024} MB download limit.");
                 await using Stream source = await response.Content.ReadAsStreamAsync(attemptCancellation.Token);
                 await using FileStream destination = File.Create(archivePath);
-                await CopyWithLimitAsync(source, destination, MaximumPackageDownloadBytes, attemptCancellation.Token);
+                await CopyWithLimitAsync(source, destination, MaximumPackageDownloadBytes, () => attemptCancellation.CancelAfter(PackageStallTimeout), attemptCancellation.Token);
                 return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -155,9 +217,13 @@ public sealed class CoreSyncService
             }
             catch (OperationCanceledException) when (attemptCancellation.IsCancellationRequested)
             {
-                lastFailure = new TimeoutException($"Timed out after {PackageDownloadTimeout.TotalSeconds:0} seconds.");
+                lastFailure = new TimeoutException($"Its download stalled for {PackageStallTimeout.TotalSeconds:0} seconds.");
             }
-            catch (HttpRequestException exception)
+            catch (HttpRequestException exception) when (exception.StatusCode is { } status && IsMissing(status))
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {
                 lastFailure = exception;
             }
@@ -177,7 +243,7 @@ public sealed class CoreSyncService
         if (!preview.CanSync)
         {
             diagnostics.Warning("CoreSyncApplyBlocked");
-            return Task.FromResult(new CoreSyncResult(false, 0, 0, null, "Resolve the package issues before syncing."));
+            return Task.FromResult(new CoreSyncResult(false, 0, 0, null, "There are no changes to apply."));
         }
 
         progress?.Report("Checking the target and available space…");
@@ -243,7 +309,7 @@ public sealed class CoreSyncService
             int backupsPruned = Directory.Exists(backupPath) ? PruneBackups(preview.PocketPath) : 0;
             try { Cleanup(preview); }
             catch (IOException) { }
-            string message = FormatSuccessfulSyncMessage(preview.Cores, removedDirectories.Count);
+            string message = FormatSuccessfulSyncMessage(preview.Cores, removedDirectories.Count, preview.Skipped.Count);
             diagnostics.Info("CoreSyncApplied", new Dictionary<string, string?>
             {
                 ["FilesWritten"] = preview.Changes.Count.ToString(),
@@ -303,7 +369,7 @@ public sealed class CoreSyncService
         return Path.Combine(backupRoot, key);
     }
 
-    private static string FormatSuccessfulSyncMessage(IReadOnlyList<CoreComparison> selectedCores, int removedCoreCount)
+    private static string FormatSuccessfulSyncMessage(IReadOnlyList<CoreComparison> selectedCores, int removedCoreCount, int skippedCoreCount)
     {
         int addedCoreCount = selectedCores.Count(core => !core.IsInstalled);
         int updatedCoreCount = selectedCores.Count(core => core.IsInstalled && core.Status == "Update");
@@ -313,7 +379,10 @@ public sealed class CoreSyncService
         if (updatedCoreCount > 0) actions.Add($"updated {FormatCoreCount(updatedCoreCount)}");
         if (syncedCoreCount > 0) actions.Add($"synced {FormatCoreCount(syncedCoreCount)}");
         if (removedCoreCount > 0) actions.Add($"removed {FormatCoreCount(removedCoreCount)}");
-        return char.ToUpperInvariant(actions[0][0]) + actions[0][1..] + string.Concat(actions.Skip(1).Select(action => $" and {action}")) + ".";
+        string summary = actions.Count == 0
+            ? "No changes were needed."
+            : char.ToUpperInvariant(actions[0][0]) + actions[0][1..] + string.Concat(actions.Skip(1).Select(action => $" and {action}")) + ".";
+        return skippedCoreCount == 0 ? summary : $"{summary} Skipped {FormatCoreCount(skippedCoreCount)}.";
     }
 
     private static string FormatCoreCount(int count) => count == 1 ? "1 core" : $"{count} cores";
@@ -380,15 +449,14 @@ public sealed class CoreSyncService
         identifier.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) < 0 &&
         identifier is not "." and not "..";
 
-    private static string SanitizeDirectoryName(string value) => string.Concat(value.Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character));
-
-    private static async Task CopyWithLimitAsync(Stream source, Stream destination, long maximumBytes, CancellationToken cancellationToken)
+    private static async Task CopyWithLimitAsync(Stream source, Stream destination, long maximumBytes, Action onProgress, CancellationToken cancellationToken)
     {
         byte[] buffer = new byte[81920];
         long copied = 0;
         int read;
         while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
         {
+            onProgress();
             copied = checked(copied + read);
             if (copied > maximumBytes) throw new InvalidDataException($"Package exceeds the {maximumBytes / 1024 / 1024} MB download limit.");
             await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);

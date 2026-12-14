@@ -40,6 +40,15 @@ public sealed class CoreReadinessService
             .ToArray(), limited);
     }
 
+    /// <summary>Returns whether an installed core still has the definition, bitstream, and platform files its package provides.</summary>
+    internal static bool HasIntactPackageFiles(string root, string identifier)
+    {
+        string directory = Path.Combine(root, "Cores", identifier);
+        if (!SafeSegment(identifier) || !SafeDirectory(directory)) return false;
+        CoreReadiness core = InspectCore(root, directory, identifier);
+        return core.State != CoreReadinessState.Unreadable && core.Notes.Count == 0;
+    }
+
     private static CoreReadiness InspectCore(string root, string directory, string identifier)
     {
         string name = identifier;

@@ -98,12 +98,12 @@ public partial class FirmwarePage : ContentPage
 
         FirmwareUpdatePreview activePreview = preview;
         SetApplying(true);
-        var progress = new Progress<FirmwareStagingProgress>(update =>
+        var progress = new Progress<FirmwareStagingProgress>(update => Dispatcher.Dispatch(() =>
         {
             if (!isApplying) return;
             StagingProgress.Progress = update.Fraction;
             FirmwareStatus.Text = $"{update.Stage} \u00B7 {update.Fraction:P0} \u00B7 Keep the card connected and the app open.";
-        });
+        }));
         try
         {
             FirmwareUpdateResult result = await Task.Run(() => firmware.ApplyAsync(activePreview, progress: progress));

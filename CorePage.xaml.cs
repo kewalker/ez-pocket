@@ -47,6 +47,7 @@ public partial class CorePage : ContentPage
 
         var checkBox = new CheckBox { Color = Color.FromArgb("#151515"), VerticalOptions = LayoutOptions.Center };
         checkBox.SetBinding(CheckBox.IsCheckedProperty, nameof(CoreComparison.IsSelected), BindingMode.TwoWay);
+        checkBox.SetBinding(VisualElement.IsEnabledProperty, nameof(CoreComparison.CanSelect));
         checkBox.CheckedChanged += OnCoreSelectionChanged;
         row.Add(checkBox);
 
@@ -149,6 +150,8 @@ public partial class CorePage : ContentPage
 
     private void OnCoreSelectionChanged(object? sender, CheckedChangedEventArgs e)
     {
+        // Bulk changes refresh the bar once; row echoes would flip the header checkbox and restart the bulk change.
+        if (updatingVisibleSelection) return;
         if (sender is CheckBox { BindingContext: CoreComparison core })
         {
             coreSelection.SetSelected(core, e.Value);
@@ -164,8 +167,16 @@ public partial class CorePage : ContentPage
     private void OnSelectVisibleChanged(object? sender, CheckedChangedEventArgs e)
     {
         if (updatingVisibleSelection) return;
-        foreach (CoreComparison core in visibleCores)
-            coreSelection.SetSelected(core, e.Value);
+        updatingVisibleSelection = true;
+        try
+        {
+            foreach (CoreComparison core in visibleCores)
+                coreSelection.SetSelected(core, e.Value);
+        }
+        finally
+        {
+            updatingVisibleSelection = false;
+        }
         UpdateSelectionBar();
     }
 
@@ -187,8 +198,8 @@ public partial class CorePage : ContentPage
             _ => $"{selectedSummary}. {removals} unselected installed cores will be removed after review."
         };
         if (SelectVisibleCheckBox is null) return;
-        bool hasVisibleCores = visibleCores.Count > 0;
-        bool allVisibleSelected = hasVisibleCores && visibleCores.All(core => core.IsSelected);
+        bool hasVisibleCores = visibleCores.Any(core => core.CanSelect);
+        bool allVisibleSelected = hasVisibleCores && visibleCores.Where(core => core.CanSelect).All(core => core.IsSelected);
         updatingVisibleSelection = true;
         SelectVisibleCheckBox.IsEnabled = hasVisibleCores;
         SelectVisibleCheckBox.IsChecked = allVisibleSelected;

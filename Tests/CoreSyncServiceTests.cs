@@ -81,7 +81,7 @@ public sealed class CoreSyncServiceTests
     }
 
     [Fact]
-    public async Task PrepareBlocksLicenseRequiredCoreBeforeDownload()
+    public async Task PrepareSkipsLicenseRequiredCoreBeforeDownload()
     {
         string root = CreateTempFolder();
         try
@@ -93,7 +93,7 @@ public sealed class CoreSyncServiceTests
             CoreSyncPreview preview = await service.PrepareAsync(pocket, [core]);
 
             Assert.False(preview.CanSync);
-            Assert.Contains("requires a license", Assert.Single(preview.Blockers));
+            Assert.Contains("requires a license", Assert.Single(preview.Skipped).Reason);
         }
         finally
         {
@@ -222,7 +222,7 @@ public sealed class CoreSyncServiceTests
             CoreSyncPreview preview = await service.PrepareAsync(pocket, [first, second]);
 
             Assert.True(preview.CanSync);
-            Assert.Empty(preview.Blockers);
+            Assert.Empty(preview.Skipped);
             Assert.Equal(3, preview.Changes.Count);
             Assert.Single(preview.Changes, change => change.RelativePath == Path.Combine("Assets", "shared", "image.bin"));
         }
@@ -287,7 +287,7 @@ public sealed class CoreSyncServiceTests
     }
 
     [Fact]
-    public async Task PrepareBlocksPackageWithoutTheSelectedCoresDefinition()
+    public async Task PrepareSkipsPackageWithoutTheSelectedCoresDefinition()
     {
         string root = CreateTempFolder();
         try
@@ -300,7 +300,7 @@ public sealed class CoreSyncServiceTests
             CoreSyncPreview preview = await service.PrepareAsync(pocket, [core]);
 
             Assert.False(preview.CanSync);
-            Assert.Contains("does not contain", Assert.Single(preview.Blockers), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("does not contain", Assert.Single(preview.Skipped).Reason, StringComparison.OrdinalIgnoreCase);
         }
         finally { Directory.Delete(root, true); }
     }
@@ -326,6 +326,140 @@ public sealed class CoreSyncServiceTests
             Assert.Contains("no longer available", result.Message, StringComparison.OrdinalIgnoreCase);
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task UnusableCoresDoNotBlockTheRestOfThePlan()
+    {
+        string root = CreateTempFolder();
+        try
+        {
+            string pocketPath = Path.Combine(root, "Pocket");
+            string removedDirectory = Path.Combine(pocketPath, "Cores", "Removed.Core");
+            string deadDirectory = Path.Combine(pocketPath, "Cores", "Dead.Core");
+            Directory.CreateDirectory(removedDirectory);
+            Directory.CreateDirectory(deadDirectory);
+            await File.WriteAllTextAsync(Path.Combine(removedDirectory, "core.json"), "removed");
+            await File.WriteAllTextAsync(Path.Combine(deadDirectory, "core.json"), "keep me");
+            var client = new HttpClient(new ArchiveMapHandler(new Dictionary<string, byte[]>
+            {
+                ["https://packages.example/good.zip"] = CreateArchive([("Cores/Good.Core/core.json", CoreDefinition("good"))]),
+                ["https://packages.example/corrupt.zip"] = [1, 2, 3]
+            }));
+            var service = new CoreSyncService(client, Path.Combine(root, "staging"), Path.Combine(root, "backups"));
+            var pocket = new PocketDrive(pocketPath, "Pocket", DriveType.Unknown, 0, 0, 2, ["Assets", "Cores"], 2, ["Removed.Core", "Dead.Core"]);
+            CoreComparison[] selected =
+            [
+                new("Dead.Core", "Dead", "Test", "1.0", "2.0", true, true, "Update", "https://packages.example/dead.zip"),
+                new("Corrupt.Core", "Corrupt", "Test", "-", "1.0", false, true, "Available", "https://packages.example/corrupt.zip"),
+                new("License.Core", "License", "Test", "-", "1.0", false, true, "Available", "https://packages.example/license.zip", true),
+                new("NoLink.Core", "No link", "Test", "-", "Unknown", false, true, "Available"),
+                new("Good.Core", "Good", "Test", "-", "1.0", false, true, "Available", "https://packages.example/good.zip")
+            ];
+            var removed = new CoreComparison("Removed.Core", "Removed", "Test", "1.0", "1.0", true, true, "Installed");
+
+            CoreSyncPreview preview = await service.PrepareAsync(pocket, selected, [removed]);
+            CoreSyncResult result = await service.ApplyAsync(preview);
+
+            Assert.True(preview.CanSync);
+            Assert.Equal("Good.Core", Assert.Single(preview.Cores).Identifier);
+            Assert.Equal(["Corrupt.Core", "Dead.Core", "License.Core", "NoLink.Core"], preview.Skipped.Select(core => core.Identifier).Order());
+            Assert.Equal("Its download link no longer works.", preview.Skipped.Single(core => core.Identifier == "Dead.Core").Reason);
+            Assert.True(result.Succeeded, result.Message);
+            Assert.Equal("Added 1 core and removed 1 core. Skipped 4 cores.", result.Message);
+            Assert.True(File.Exists(Path.Combine(pocketPath, "Cores", "Good.Core", "core.json")));
+            Assert.False(Directory.Exists(removedDirectory));
+            Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(deadDirectory, "core.json")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData("1.0", true, 0)]
+    [InlineData("1.0", false, 1)]
+    [InlineData("build-b", true, 1)]
+    public async Task PrepareDownloadsInstalledCoreOnlyWhenChangedOrDamaged(string latestVersion, bool hasBitstream, int expectedRequests)
+    {
+        string root = CreateTempFolder();
+        try
+        {
+            string pocketPath = Path.Combine(root, "Pocket");
+            string coreDirectory = Path.Combine(pocketPath, "Cores", "Example.Core");
+            Directory.CreateDirectory(coreDirectory);
+            await File.WriteAllTextAsync(Path.Combine(coreDirectory, "core.json"), "{\"core\":{\"metadata\":{\"version\":\"1.0\",\"platform_ids\":[]},\"cores\":[{\"filename\":\"core.rbf_r\"}]}}");
+            await File.WriteAllTextAsync(Path.Combine(coreDirectory, "data.json"), "{\"data\":{\"data_slots\":[]}}");
+            if (hasBitstream) await File.WriteAllTextAsync(Path.Combine(coreDirectory, "core.rbf_r"), "bitstream");
+            var handler = new CountingArchiveHandler(CreateArchive([("Cores/Example.Core/core.json", CoreDefinition("new")), ("Cores/Example.Core/core.rbf_r", "bitstream")]));
+            var service = new CoreSyncService(new HttpClient(handler), Path.Combine(root, "staging"), Path.Combine(root, "backups"));
+            var pocket = new PocketDrive(pocketPath, "Pocket", DriveType.Unknown, 0, 0, 2, ["Assets", "Cores"], 1, ["Example.Core"]);
+            var core = new CoreComparison("Example.Core", "Example", "Test", "1.0", latestVersion, true, true, "Installed", "https://packages.example/core.zip");
+
+            CoreSyncPreview preview = await service.PrepareAsync(pocket, [core]);
+
+            Assert.Equal(expectedRequests, handler.RequestCount);
+            Assert.Equal(1 - expectedRequests, preview.UpToDateCores.Count);
+            Assert.Equal(expectedRequests > 0, preview.CanSync);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task CancellingPrepareStopsDownloadsAndRemovesStagedFiles()
+    {
+        string root = CreateTempFolder();
+        try
+        {
+            string staging = Path.Combine(root, "staging");
+            using var cancellation = new CancellationTokenSource();
+            var service = new CoreSyncService(new HttpClient(new HangingHandler(cancellation)), staging, Path.Combine(root, "backups"));
+            var pocket = new PocketDrive(Path.Combine(root, "Pocket"), "Pocket", DriveType.Unknown, 0, 0, 0, [], 0, []);
+            var core = new CoreComparison("Example.Core", "Example", "Test", "-", "1.0", false, true, "Available", "https://packages.example/core.zip");
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.PrepareAsync(pocket, [core], [], cancellation.Token));
+
+            Assert.Empty(Directory.GetDirectories(staging));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task PrepareReportsEveryFinishedDownloadInOrder()
+    {
+        string root = CreateTempFolder();
+        try
+        {
+            CoreComparison[] cores = Enumerable.Range(0, 20)
+                .Select(index => new CoreComparison($"Core.{index:D2}", $"Core {index:D2}", "Test", "-", "1.0", false, true, "Available", $"https://packages.example/{index}.zip"))
+                .ToArray();
+            var client = new HttpClient(new ArchiveMapHandler(cores.ToDictionary(core => core.DownloadUrl!, core => CreateArchive([($"Cores/{core.Identifier}/core.json", CoreDefinition(core.Identifier))]))));
+            var service = new CoreSyncService(client, Path.Combine(root, "staging"), Path.Combine(root, "backups"));
+            var pocket = new PocketDrive(Path.Combine(root, "Pocket"), "Pocket", DriveType.Unknown, 0, 0, 0, [], 0, []);
+            var progress = new RecordingProgress();
+
+            CoreSyncPreview preview = await service.PrepareAsync(pocket, cores, [], progress: progress);
+
+            Assert.Equal(cores.Select(core => core.Identifier), preview.Cores.Select(core => core.Identifier));
+            Assert.Equal(Enumerable.Range(0, 21), progress.Updates.Select(update => update.Completed));
+            Assert.All(progress.Updates, update => Assert.Equal(20, update.Total));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void CoresThatCannotBeDownloadedAreLabelledAndCannotBeAdded()
+    {
+        var licensed = new CoreComparison("License.Core", "License", "Test", "-", "1.0", false, true, "Available", "https://packages.example/core.zip", true);
+        var missing = new CoreComparison("NoLink.Core", "No link", "Test", "-", "Unknown", false, true, "Available");
+        var installed = new CoreComparison("Installed.Core", "Installed", "Test", "1.0", "1.0", true, true, "Installed", "https://packages.example/core.zip", true);
+        var selection = new CoreSelectionService();
+
+        foreach (CoreComparison core in new[] { licensed, missing, installed }) selection.SetSelected(core, true);
+
+        Assert.Equal("License file required", licensed.StatusLabel);
+        Assert.Equal("No download available", missing.StatusLabel);
+        Assert.Equal("Installed", installed.StatusLabel);
+        Assert.Equal("Installed.Core", Assert.Single(selection.SelectedCores).Identifier);
+        Assert.False(licensed.IsSelected);
     }
 
     private static byte[] CreateArchive((string Path, string Content)[] files)
@@ -363,11 +497,40 @@ public sealed class CoreSyncServiceTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (!archives.TryGetValue(request.RequestUri!.ToString(), out byte[]? archive))
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new ByteArrayContent(archives[request.RequestUri!.ToString()])
+                Content = new ByteArrayContent(archive)
             });
         }
+    }
+
+    private sealed class CountingArchiveHandler(byte[] archive) : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(archive) });
+        }
+    }
+
+    private sealed class HangingHandler(CancellationTokenSource cancellation) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellation.Cancel();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("The request should have been cancelled.");
+        }
+    }
+
+    private sealed class RecordingProgress : IProgress<CoreSyncPrepareProgress>
+    {
+        public List<CoreSyncPrepareProgress> Updates { get; } = [];
+        public void Report(CoreSyncPrepareProgress value) => Updates.Add(value);
     }
 
     private sealed class FlakyArchiveHandler(byte[] archive) : HttpMessageHandler

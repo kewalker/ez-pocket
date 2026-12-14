@@ -26,6 +26,7 @@ public partial class CoreDetailsPage : ContentPage
         AvailableVersion.Text = core.IsAvailable ? core.AvailableVersion : "Not available";
         StatusSummary.Text = core.Status switch
         {
+            "Update" or "Available" when core.DownloadProblem is { } problem => problem,
             "Installed" => "This core is installed and up to date.",
             "Update" => "An update is available. You can review it from Manage cores.",
             "Available" => "This core is not installed. Select it from Manage cores to add it during the next review.",
