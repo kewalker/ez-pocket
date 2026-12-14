@@ -208,6 +208,6 @@ public partial class PocketHealthPage : ContentPage
         }
     }
 
-    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoToAsync("..");
+    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoBackAsync();
     private async void OnCheckClicked(object? sender, EventArgs e) => await LoadReportAsync();
 }

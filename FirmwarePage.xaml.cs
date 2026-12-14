@@ -144,5 +144,5 @@ public partial class FirmwarePage : ContentPage
 
     protected override bool OnBackButtonPressed() => isApplying || base.OnBackButtonPressed();
 
-    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoToAsync("..");
+    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoBackAsync();
 }

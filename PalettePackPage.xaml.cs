@@ -65,6 +65,6 @@ public partial class PalettePackPage : ContentPage
     {
         if (imports.PendingPalettePack is PalettePackCatalog catalog) assets.CleanupPalettePack(catalog);
         imports.ClearPalettePack();
-        await AppNavigation.GoToAsync("..");
+        await AppNavigation.GoBackAsync();
     }
 }

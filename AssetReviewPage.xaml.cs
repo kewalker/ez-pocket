@@ -101,11 +101,13 @@ public partial class AssetReviewPage : ContentPage
         await AppNavigation.GoToAsync("..");
     }
 
+    protected override bool OnBackButtonPressed() => isApplying || base.OnBackButtonPressed();
+
     private async void OnBackClicked(object? sender, EventArgs e)
     {
         if (isApplying) return;
         if (imports.PendingPreview is AssetImportPreview preview) assets.Cleanup(preview);
         imports.ClearPreview();
-        await AppNavigation.GoToAsync("..");
+        await AppNavigation.GoBackAsync();
     }
 }

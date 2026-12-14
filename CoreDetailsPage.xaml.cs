@@ -36,7 +36,7 @@ public partial class CoreDetailsPage : ContentPage
 
     private async void OnBackClicked(object? sender, EventArgs e)
     {
-        await AppNavigation.GoToAsync("..");
+        await AppNavigation.GoBackAsync();
     }
 
     private async void OnManageCoresClicked(object? sender, EventArgs e)

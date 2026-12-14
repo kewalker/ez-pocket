@@ -92,18 +92,24 @@ public partial class EzButton : ContentView
 
     private void OnNativeFocused(object? sender, FocusEventArgs e)
     {
+        if (!IsNativeButtonConnected) return;
         NativeButton.BorderColor = Colors.Gray;
         NativeButton.BorderWidth = 2;
     }
 
     private void OnNativeUnfocused(object? sender, FocusEventArgs e)
     {
+        if (!IsNativeButtonConnected) return;
         NativeButton.BorderColor = Colors.Transparent;
         NativeButton.BorderWidth = 0;
     }
 
+    // Closing a page can raise focus and pointer events after the platform view is gone; styling it then ends the app.
+    private bool IsNativeButtonConnected => NativeButton.Handler?.PlatformView is not null;
+
     private void SetFeedback(double scale, double opacity)
     {
+        if (!IsNativeButtonConnected) return;
         NativeButton.Scale = scale;
         NativeButton.Opacity = opacity;
     }

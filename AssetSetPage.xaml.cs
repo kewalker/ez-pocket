@@ -106,7 +106,7 @@ public partial class AssetSetPage : ContentPage
     private async void OnBackClicked(object? sender, EventArgs e)
     {
         imports.ClearSet();
-        await AppNavigation.GoToAsync("..");
+        await AppNavigation.GoBackAsync();
     }
 
     private void SetDownloadBusy(bool isBusy, string? message = null)

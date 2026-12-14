@@ -121,7 +121,7 @@ public partial class CorePage : ContentPage
 
     private async void OnBackClicked(object? sender, EventArgs e)
     {
-        await AppNavigation.GoToAsync("..");
+        await AppNavigation.GoBackAsync();
     }
 
     private void OnCoreRowTapped(object? sender, TappedEventArgs e)

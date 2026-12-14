@@ -287,6 +287,6 @@ public partial class AssetsPage : ContentPage
         if (message is not null) Status.Text = message;
     }
 
-    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoToAsync("..");
+    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoBackAsync();
     private async void OnHomeClicked(object? sender, EventArgs e) => await AppNavigation.GoToAsync("//MainPage");
 }
