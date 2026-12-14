@@ -92,4 +92,8 @@
 		<PackageReference Include="Extism.runtime.all" Version="1.13.0" />
 	</ItemGroup>
 
+	<ItemGroup>
+		<InternalsVisibleTo Include="EzPocket.Tests" />
+	</ItemGroup>
+
 </Project>

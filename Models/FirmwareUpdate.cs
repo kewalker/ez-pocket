@@ -21,4 +21,7 @@ public sealed record FirmwareUpdatePreview(
         : $"{SizeBytes / 1024d / 1024d:0.#} MB";
 }
 
+/// <summary>Reports staging work, with <paramref name="Fraction"/> from 0 to 1.</summary>
+public sealed record FirmwareStagingProgress(string Stage, double Fraction);
+
 public sealed record FirmwareUpdateResult(bool Succeeded, string Message, string? BackupPath = null);
