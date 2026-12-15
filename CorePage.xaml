@@ -62,7 +62,7 @@
                 <DataTemplate x:DataType="models:CoreComparison">
                     <Border BackgroundColor="White" Stroke="#D0D0CA" StrokeShape="RoundRectangle 0" Padding="12,8" Margin="0,0,0,0">
                         <Grid ColumnDefinitions="44,2*,1.05*,.8*,.8*,1.1*,70" RowDefinitions="Auto,Auto" RowSpacing="0" ColumnSpacing="10">
-                            <CheckBox Grid.RowSpan="2" IsChecked="{Binding IsSelected, Mode=TwoWay}" VerticalOptions="Center" Color="#151515" CheckedChanged="OnCoreSelectionChanged" />
+                            <CheckBox Grid.RowSpan="2" IsChecked="{Binding IsSelected, Mode=TwoWay}" IsEnabled="{Binding CanSelect}" VerticalOptions="Center" Color="#151515" CheckedChanged="OnCoreSelectionChanged" />
                             <Grid Grid.Column="1" Grid.RowSpan="2">
                                 <Grid.GestureRecognizers>
                                     <TapGestureRecognizer Tapped="OnCoreRowTapped" />

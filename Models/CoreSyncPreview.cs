@@ -8,13 +8,21 @@ public sealed record CoreSyncPreview(
     IReadOnlyList<CoreSyncFileChange> Changes,
     IReadOnlyList<CoreSyncRemoval> Removals,
     IReadOnlyList<CoreSyncOverride> Overrides,
-    IReadOnlyList<string> Blockers)
+    IReadOnlyList<CoreComparison> UpToDateCores,
+    IReadOnlyList<CoreSyncSkip> Skipped)
 {
-    public bool CanSync => Blockers.Count == 0 && (Changes.Count > 0 || Removals.Count > 0);
+    /// <summary>Skipped cores never hold back the rest of the plan; their files stay as they are.</summary>
+    public bool CanSync => Changes.Count > 0 || Removals.Count > 0;
     public long TotalBytes => Changes.Sum(change => change.SizeBytes);
     public int AddOrReplaceFileCount => Changes.Count;
     public int RemoveFileCount => Removals.Sum(removal => removal.FileCount);
 }
+
+/// <summary>A selected core that could not be included in the plan.</summary>
+public sealed record CoreSyncSkip(string Identifier, string FriendlyName, string Reason);
+
+/// <summary>Reports how many selected core packages have been downloaded and checked.</summary>
+public sealed record CoreSyncPrepareProgress(int Completed, int Total);
 
 public sealed record CoreSyncFileChange(string RelativePath, string SourcePath, long SizeBytes, bool ReplacesExisting)
 {

@@ -48,6 +48,6 @@ public partial class AssetRemovalReviewPage : ContentPage
     private async void OnBackClicked(object? sender, EventArgs e)
     {
         imports.ClearRemoval();
-        await AppNavigation.GoToAsync("..");
+        await AppNavigation.GoBackAsync();
     }
 }

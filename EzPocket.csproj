@@ -29,8 +29,8 @@
 		<ApplicationId>com.bitbird.ezpocket</ApplicationId>
 
 		<!-- Versions -->
-		<ApplicationDisplayVersion>0.1.23</ApplicationDisplayVersion>
-		<ApplicationVersion>24</ApplicationVersion>
+		<ApplicationDisplayVersion>0.1.24</ApplicationDisplayVersion>
+		<ApplicationVersion>25</ApplicationVersion>
 		<Version>$(ApplicationDisplayVersion)</Version>
 
 		<!-- To develop, package, and publish an app to the Microsoft Store, see: https://aka.ms/MauiTemplateUnpackaged -->
@@ -90,6 +90,10 @@
 		<PackageReference Include="SkiaSharp" Version="4.153.1" />
 		<PackageReference Include="Extism.Sdk" Version="1.10.0" />
 		<PackageReference Include="Extism.runtime.all" Version="1.13.0" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="EzPocket.Tests" />
 	</ItemGroup>
 
 </Project>

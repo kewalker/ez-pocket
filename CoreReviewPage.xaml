@@ -31,9 +31,20 @@
                 <Label x:Name="FeaturedSetSummaryText" TextColor="#151515" FontSize="13" />
             </Border>
         </VerticalStackLayout>
-        <Grid Grid.Row="3" RowDefinitions="Auto,*" RowSpacing="10">
-            <Label x:Name="SyncStatus" Text="Calculating planned changes&#x2026;" TextColor="#60605C" />
-            <Grid x:Name="ChangeDetails" Grid.Row="1" IsVisible="False" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="10">
+        <Grid Grid.Row="3" RowDefinitions="Auto,Auto,*" RowSpacing="10">
+            <VerticalStackLayout Spacing="8">
+                <Label x:Name="SyncStatus" Text="Calculating planned changes&#x2026;" TextColor="#60605C" />
+                <ProgressBar x:Name="PrepareProgress" IsVisible="False" ProgressColor="#151515" BackgroundColor="#D0D0CA" HeightRequest="4" HorizontalOptions="Fill" SemanticProperties.Description="Core download progress" />
+            </VerticalStackLayout>
+            <Border x:Name="SkippedPanel" Grid.Row="1" IsVisible="False" BackgroundColor="#F4F4F0" Stroke="#151515" StrokeShape="RoundRectangle 2" Padding="12,8">
+                <VerticalStackLayout Spacing="4">
+                    <Label x:Name="SkippedTitle" TextColor="#151515" FontSize="11" FontAttributes="Bold" />
+                    <ScrollView MaximumHeightRequest="84">
+                        <Label x:Name="SkippedText" TextColor="#60605C" FontSize="12" />
+                    </ScrollView>
+                </VerticalStackLayout>
+            </Border>
+            <Grid x:Name="ChangeDetails" Grid.Row="2" IsVisible="False" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="10">
             <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
                 <Border BackgroundColor="#F4F4F0" Stroke="#151515" StrokeShape="RoundRectangle 2" Padding="10,7">
                     <Label x:Name="AddSummary" Text="0 cores &#x00B7; 0 files to add or replace" TextColor="#151515" FontSize="12" FontAttributes="Bold" />
@@ -45,7 +56,7 @@
             <Border Grid.Row="1" BackgroundColor="White" Stroke="#151515" StrokeShape="RoundRectangle 2" Padding="12,10">
                 <Grid RowDefinitions="Auto,*" RowSpacing="7">
                     <Grid ColumnDefinitions="*,Auto">
-                        <Label Text="SELECTED CORES" TextColor="#151515" FontSize="11" FontAttributes="Bold" />
+                        <Label Text="CORES TO ADD OR UPDATE" TextColor="#151515" FontSize="11" FontAttributes="Bold" />
                         <Label x:Name="SelectedCoreSummary" Grid.Column="1" TextColor="#60605C" FontSize="12" />
                     </Grid>
                     <CollectionView Grid.Row="1" x:Name="SelectedCoreList" SelectionMode="None" HeightRequest="154">
@@ -101,6 +112,7 @@
             <controls:EzButton x:Name="PrepareButton" Text="PREPARE AGAIN" IsVisible="False" Clicked="OnPrepareClicked" ButtonPadding="12,7" CornerRadius="2" ButtonBackgroundColor="White" ButtonTextColor="#151515" VerticalOptions="Center" />
             <Label x:Name="ApplyHint" Grid.Column="1" Text="Reviewed changes are applied only after this confirmation." TextColor="#D2D2CC" FontSize="11" VerticalOptions="Center" />
             <ActivityIndicator x:Name="PreparingIndicator" Grid.Column="2" IsVisible="False" IsRunning="False" Color="White" VerticalOptions="Center" />
+            <controls:EzButton x:Name="CancelButton" Grid.Column="3" Text="CANCEL" IsVisible="False" Clicked="OnCancelClicked" ButtonPadding="14,8" CornerRadius="2" ButtonBackgroundColor="White" ButtonTextColor="#151515" VerticalOptions="Center" SemanticProperties.Description="Cancel preparing changes" />
             <controls:EzButton x:Name="SyncButton" Grid.Column="3" Text="APPLY CHANGES" IsVisible="False" Clicked="OnSyncClicked" ButtonPadding="14,8" CornerRadius="2" ButtonBackgroundColor="White" ButtonTextColor="#151515" VerticalOptions="Center" />
         </Grid>
     </Grid>

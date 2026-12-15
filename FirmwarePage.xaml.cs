@@ -8,7 +8,9 @@ public partial class FirmwarePage : ContentPage
     private readonly PocketSelectionService selection;
     private readonly FirmwareUpdateService firmware;
     private readonly PocketHealthService health;
+    private readonly IAppDiagnostics diagnostics;
     private FirmwareUpdatePreview? preview;
+    private bool isApplying;
 
     public FirmwarePage()
     {
@@ -16,6 +18,7 @@ public partial class FirmwarePage : ContentPage
         selection = IPlatformApplication.Current?.Services.GetService<PocketSelectionService>() ?? new PocketSelectionService();
         firmware = IPlatformApplication.Current?.Services.GetService<FirmwareUpdateService>() ?? new FirmwareUpdateService();
         health = IPlatformApplication.Current?.Services.GetService<PocketHealthService>() ?? new PocketHealthService();
+        diagnostics = IPlatformApplication.Current?.Services.GetService<IAppDiagnostics>() ?? NullAppDiagnostics.Instance;
     }
 
     protected override void OnAppearing()
@@ -29,7 +32,7 @@ public partial class FirmwarePage : ContentPage
 
     protected override void OnDisappearing()
     {
-        if (preview is not null) firmware.Cleanup(preview);
+        if (!isApplying && preview is not null) firmware.Cleanup(preview);
         base.OnDisappearing();
     }
 
@@ -47,7 +50,7 @@ public partial class FirmwarePage : ContentPage
         FirmwareStatus.Text = "Downloading and verifying the latest official Pocket firmware\u2026";
         try
         {
-            preview = await firmware.PrepareAsync(pocket);
+            preview = await Task.Run(() => firmware.PrepareAsync(pocket));
             ReleaseTitle.Text = $"Pocket firmware {preview.Release.Version}";
             ReleaseDetail.Text = $"{preview.FileName} \u00B7 {preview.SizeLabel} \u00B7 will be placed at the SD-card root";
             ChecksumDetail.Text = $"Verified against Analogue's MD5: {preview.Release.Md5}";
@@ -79,7 +82,7 @@ public partial class FirmwarePage : ContentPage
 
     private async void OnApplyClicked(object? sender, EventArgs e)
     {
-        if (preview is null) return;
+        if (isApplying || preview is null) return;
         PocketDrive? pocket = selection.SelectedPocket;
         if (pocket is null || !string.Equals(pocket.RootPath, preview.PocketPath, StringComparison.OrdinalIgnoreCase) || !health.Inspect(pocket).CanWrite)
         {
@@ -93,18 +96,53 @@ public partial class FirmwarePage : ContentPage
         bool confirmed = await DisplayAlert("Stage Pocket firmware", $"Place firmware {preview.Release.Version} at the root of {preview.PocketPath}? {replacementSummary} This does not update your cores. To update a Pocket afterward, safely eject its storage, power the Pocket off, insert the storage, and power it on.", "Stage firmware", "Cancel");
         if (!confirmed) return;
 
-        ApplyButton.IsEnabled = false;
-        FirmwareUpdateResult result = await firmware.ApplyAsync(preview);
-        FirmwareStatus.Text = result.Message;
-        if (result.Succeeded)
+        FirmwareUpdatePreview activePreview = preview;
+        SetApplying(true);
+        var progress = new Progress<FirmwareStagingProgress>(update => Dispatcher.Dispatch(() =>
         {
-            SuccessToast.ShowSuccess(result.Message);
-            ApplyButton.IsVisible = false;
-            PreviewCard.IsVisible = false;
-            preview = null;
+            if (!isApplying) return;
+            StagingProgress.Progress = update.Fraction;
+            FirmwareStatus.Text = $"{update.Stage} \u00B7 {update.Fraction:P0} \u00B7 Keep the card connected and the app open.";
+        }));
+        try
+        {
+            FirmwareUpdateResult result = await Task.Run(() => firmware.ApplyAsync(activePreview, progress: progress));
+            FirmwareStatus.Text = result.Message;
+            if (result.Succeeded)
+            {
+                SuccessToast.ShowSuccess(result.Message);
+                ApplyButton.IsVisible = false;
+                PreviewCard.IsVisible = false;
+                preview = null;
+            }
         }
-        else ApplyButton.IsEnabled = true;
+        catch (Exception exception)
+        {
+            diagnostics.Error("FirmwareApplyPageFailed", exception);
+            FirmwareStatus.Text = "Could not finish staging firmware. Scan the target and check firmware again before retrying. If this continues, export diagnostics.";
+            ApplyButton.IsVisible = false;
+        }
+        finally
+        {
+            SetApplying(false);
+        }
     }
 
-    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoToAsync("..");
+    private void SetApplying(bool applying)
+    {
+        isApplying = applying;
+        FirmwareNavigation.IsEnabled = !applying;
+        PrepareButton.IsEnabled = !applying;
+        ApplyButton.IsEnabled = !applying;
+        ApplyButton.Text = applying ? "STAGING\u2026" : "STAGE FIRMWARE";
+        PreparingIndicator.IsVisible = applying;
+        PreparingIndicator.IsRunning = applying;
+        StagingProgress.Progress = 0;
+        StagingProgress.IsVisible = applying;
+        if (applying) FirmwareStatus.Text = "Starting firmware staging\u2026 Keep the card connected and the app open.";
+    }
+
+    protected override bool OnBackButtonPressed() => isApplying || base.OnBackButtonPressed();
+
+    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoBackAsync();
 }

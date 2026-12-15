@@ -381,7 +381,7 @@ public partial class PaletteStudioPage : ContentPage
         catch (Exception ex) when (ex is FeatureNotSupportedException or InvalidOperationException) { Status.Text = "The browser could not open. The editor is at nortakales.com/page/gbpEditor."; }
     }
 
-    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoToAsync("..");
+    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoBackAsync();
 
     private void OnWorkspaceSizeChanged(object? sender, EventArgs e)
     {

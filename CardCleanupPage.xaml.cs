@@ -206,7 +206,13 @@ public partial class CardCleanupPage : ContentPage
         UpdateRemoveButton();
     }
 
-    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoToAsync("..");
+    protected override bool OnBackButtonPressed() => applying || base.OnBackButtonPressed();
+
+    private async void OnBackClicked(object? sender, EventArgs e)
+    {
+        if (!applying) await AppNavigation.GoBackAsync();
+    }
+
     private async void OnScanClicked(object? sender, EventArgs e)
     {
         ResultLabel.IsVisible = false;

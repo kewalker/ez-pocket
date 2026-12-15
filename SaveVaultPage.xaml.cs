@@ -11,6 +11,7 @@ public partial class SaveVaultPage : ContentPage
     private readonly PocketHealthService health;
     private SaveVaultPreview? preview;
     private SaveVaultRestorePreview? restorePreview;
+    private bool isWorking;
     private readonly HashSet<string> selectedRestorePaths = new(StringComparer.OrdinalIgnoreCase);
 
     public SaveVaultPage()
@@ -69,10 +70,11 @@ public partial class SaveVaultPage : ContentPage
 
     private async void OnCreateSnapshotClicked(object? sender, EventArgs e)
     {
-        if (preview is null || !preview.HasContent) return;
+        if (isWorking || preview is null || !preview.HasContent) return;
+        isWorking = true;
         CreateSnapshotButton.IsEnabled = false;
         CreatingIndicator.IsVisible = CreatingIndicator.IsRunning = true;
-        Status.Text = "Creating a local snapshot…";
+        Status.Text = "Creating a local snapshot… Keep the card connected and the app open.";
         try
         {
             SaveVaultResult result = await saveVault.CreateSnapshotAsync(preview);
@@ -85,6 +87,7 @@ public partial class SaveVaultPage : ContentPage
         }
         finally
         {
+            isWorking = false;
             CreatingIndicator.IsVisible = CreatingIndicator.IsRunning = false;
             CreateSnapshotButton.IsEnabled = preview.CanCreate;
         }
@@ -202,7 +205,7 @@ public partial class SaveVaultPage : ContentPage
 
     private async void OnRestoreSelectedClicked(object? sender, EventArgs e)
     {
-        if (restorePreview is null || selectedRestorePaths.Count == 0) return;
+        if (isWorking || restorePreview is null || selectedRestorePaths.Count == 0) return;
         PocketDrive? pocket = selection.SelectedPocket;
         if (pocket is null
             || !string.Equals(pocket.RootPath, restorePreview.Pocket.RootPath, StringComparison.OrdinalIgnoreCase)
@@ -219,8 +222,13 @@ public partial class SaveVaultPage : ContentPage
         if (!confirmed) return;
 
         RestoreSelectedButton.IsEnabled = false;
-        Status.Text = "Creating a safety snapshot and restoring selected files…";
-        SaveVaultRestoreResult result = await saveVault.RestoreAsync(restorePreview, selectedRestorePaths);
+        Status.Text = "Creating a safety snapshot and restoring selected files… Keep the card connected and the app open.";
+        isWorking = true;
+        SaveVaultRestoreResult result;
+        SaveVaultRestorePreview activePreview = restorePreview;
+        string[] activePaths = selectedRestorePaths.ToArray();
+        try { result = await Task.Run(() => saveVault.RestoreAsync(activePreview, activePaths)); }
+        finally { isWorking = false; }
         Status.Text = result.Message;
         if (result.Succeeded)
         {
@@ -232,5 +240,10 @@ public partial class SaveVaultPage : ContentPage
         else RestoreSelectedButton.IsEnabled = true;
     }
 
-    private async void OnBackClicked(object? sender, EventArgs e) => await AppNavigation.GoToAsync("..");
+    protected override bool OnBackButtonPressed() => isWorking || base.OnBackButtonPressed();
+
+    private async void OnBackClicked(object? sender, EventArgs e)
+    {
+        if (!isWorking) await AppNavigation.GoBackAsync();
+    }
 }

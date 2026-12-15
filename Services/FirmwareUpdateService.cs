@@ -15,6 +15,7 @@ public sealed class FirmwareUpdateService
     private static readonly Regex Md5Pattern = new(@"\bMD5\b\s*(?<md5>[a-f0-9]{32})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex HtmlTagPattern = new(@"<[^>]+>", RegexOptions.CultureInvariant);
     private const int MaximumFirmwareBackups = 5;
+    private const int CopyBufferSize = 1024 * 1024;
     private readonly HttpClient client;
     private readonly string stagingRoot;
     private readonly string backupRoot;
@@ -89,7 +90,7 @@ public sealed class FirmwareUpdateService
         }
     }
 
-    public Task<FirmwareUpdateResult> ApplyAsync(FirmwareUpdatePreview preview, CancellationToken cancellationToken = default)
+    public Task<FirmwareUpdateResult> ApplyAsync(FirmwareUpdatePreview preview, CancellationToken cancellationToken = default, IProgress<FirmwareStagingProgress>? progress = null)
     {
         diagnostics.Info("FirmwareApplyStarted", new Dictionary<string, string?> { ["TargetId"] = AppDiagnosticsService.TargetId(preview.PocketPath), ["Version"] = preview.Release.Version });
         try
@@ -112,20 +113,22 @@ public sealed class FirmwareUpdateService
                 .Where(File.Exists)
                 .ToArray();
             foreach (string existingFile in existingFiles) EnsureRootDestination(preview.PocketPath, existingFile);
+            long totalBytes = existingFiles.Sum(file => new FileInfo(file).Length) + new FileInfo(preview.FirmwareFilePath).Length;
+            long completedBytes = 0;
             string? backupPath = null;
             if (existingFiles.Length > 0)
             {
                 backupPath = Path.Combine(backupRoot, $"firmware-{DateTimeOffset.UtcNow.Ticks:D19}-{Guid.NewGuid():N}");
                 Directory.CreateDirectory(backupPath);
                 foreach (string existingFile in existingFiles)
-                    File.Copy(existingFile, Path.Combine(backupPath, Path.GetFileName(existingFile)), true);
+                    CopyWithProgress(existingFile, Path.Combine(backupPath, Path.GetFileName(existingFile)), "Backing up current firmware", totalBytes, ref completedBytes, progress, cancellationToken);
             }
 
+            string temporaryDestination = destination + ".ez-pocket-" + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string temporaryDestination = destination + ".ez-pocket-" + Guid.NewGuid().ToString("N") + ".tmp";
-                File.Copy(preview.FirmwareFilePath, temporaryDestination, true);
+                CopyWithProgress(preview.FirmwareFilePath, temporaryDestination, "Writing firmware to your Pocket", totalBytes, ref completedBytes, progress, cancellationToken);
                 foreach (string existingFile in existingFiles.Where(file => !TargetPaths.Equal(file, destination)))
                     File.Delete(existingFile);
                 File.Move(temporaryDestination, destination, true);
@@ -136,6 +139,7 @@ public sealed class FirmwareUpdateService
             }
             catch
             {
+                TryDelete(temporaryDestination);
                 if (backupPath is not null)
                 {
                     foreach (string backup in Directory.EnumerateFiles(backupPath))
@@ -198,10 +202,33 @@ public sealed class FirmwareUpdateService
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    private static void CopyWithProgress(string source, string destination, string stage, long totalBytes, ref long completedBytes, IProgress<FirmwareStagingProgress>? progress, CancellationToken cancellationToken)
+    {
+        using FileStream input = File.OpenRead(source);
+        // Write through the OS cache so progress reflects data that has reached the storage.
+        using FileStream output = new(destination, FileMode.Create, FileAccess.Write, FileShare.None, CopyBufferSize, FileOptions.WriteThrough);
+        byte[] buffer = new byte[CopyBufferSize];
+        progress?.Report(new FirmwareStagingProgress(stage, (double)completedBytes / Math.Max(1, totalBytes)));
+        int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            output.Write(buffer, 0, read);
+            completedBytes += read;
+            progress?.Report(new FirmwareStagingProgress(stage, Math.Min(1, (double)completedBytes / Math.Max(1, totalBytes))));
+        }
+        output.Flush(true);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+    }
+
     private static void EnsureRootDestination(string rootPath, string destination)
     {
-        string root = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (!TargetPaths.Equal(Path.GetDirectoryName(Path.GetFullPath(destination)) + Path.DirectorySeparatorChar, root))
+        if (!TargetPaths.IsDirectChild(rootPath, destination))
             throw new IOException("Firmware can only be staged at the root of the selected Pocket.");
     }
 

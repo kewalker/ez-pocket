@@ -27,6 +27,7 @@ public sealed class CoreSelectionService
 
     public void SetSelected(CoreComparison core, bool isSelected)
     {
+        if (isSelected && !core.CanSelect) isSelected = false;
         core.IsSelected = isSelected;
         if (isSelected) selectedCores[core.Identifier] = core;
         else selectedCores.Remove(core.Identifier);

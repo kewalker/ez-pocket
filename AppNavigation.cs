@@ -2,6 +2,18 @@ namespace EzPocket;
 
 internal static class AppNavigation
 {
+    private const int BackClickCooldownMilliseconds = 400;
+    private static long lastBackClick = -BackClickCooldownMilliseconds;
+
+    /// <summary>Handles an in-page back arrow, ignoring the second half of a double-click so it leaves only one page.</summary>
+    public static Task GoBackAsync()
+    {
+        long now = Environment.TickCount64;
+        if (now - lastBackClick < BackClickCooldownMilliseconds) return Task.CompletedTask;
+        lastBackClick = now;
+        return GoToAsync("..");
+    }
+
     public static async Task GoToAsync(string route)
     {
 #if LINUX

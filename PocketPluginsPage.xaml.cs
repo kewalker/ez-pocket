@@ -223,6 +223,6 @@ public partial class PocketPluginsPage : ContentPage
     private async void OnBackClicked(object? sender, EventArgs e)
     {
         if (busy) return;
-        await AppNavigation.GoToAsync("..");
+        await AppNavigation.GoBackAsync();
     }
 }
